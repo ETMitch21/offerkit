@@ -142,6 +142,18 @@ export const vouchers = {
     .input(stackRedeemInput)
     .output(stackRedeemOutput),
 
+  // Full gift-card redemption reversal only; no arbitrary balance changes.
+  rollback: oc
+    .route({ method: "POST", path: "/vouchers/rollback", summary: "Reverse a full gift card redemption" })
+    .input(z.object({
+      redemptionId: z.string().uuid(),
+      voucherId: z.string().uuid(),
+      campaignId: z.string().uuid(),
+      amount: z.number().int().min(1).max(2_147_483_647),
+      currency: z.string().regex(/^[A-Z]{3}$/),
+    }))
+    .output(redeemOutput),
+
   transactions: oc
     .route({
       method: "GET",

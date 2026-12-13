@@ -125,4 +125,47 @@ describe.skipIf(!E2E_ENABLED)("redemption flows", () => {
     const redemptions = tx.data.filter((t) => t.reason === "REDEMPTION");
     expect(redemptions.length).toBeGreaterThanOrEqual(1);
   });
+
+  it("gift card rollback is exact, campaign-bound and safe under concurrent retries", async () => {
+    if (!token || !db) throw new Error("setup failed");
+    const client = makeClient(token);
+    const campaign = await client.campaigns.create({
+      name: randomId("camp-refund"), type: "GIFT_VOUCHERS", currency: "USD",
+    });
+    await client.campaigns.update({ params: { id: campaign.id }, body: { patch: { status: "active" } } });
+    const code = randomId("REFUND").toUpperCase();
+    const card = await client.vouchers.create({ code, campaignId: campaign.id, type: "GIFT_CARD", giftBalance: 5000 });
+    const redeemed = await client.vouchers.redeem({ params: { code }, body: { order: { amount: 1500, currency: "USD" } } });
+    if (!redeemed.ok || !redeemed.redemptionId) throw new Error("redemption failed");
+    const request = { redemptionId: redeemed.redemptionId, voucherId: card.id, campaignId: campaign.id, amount: 1500, currency: "USD" };
+    const other = await client.campaigns.create({ name: randomId("other-refund"), type: "GIFT_VOUCHERS", currency: "USD" });
+    expect((await client.vouchers.rollback({ ...request, campaignId: other.id })).ok).toBe(false);
+    expect((await client.vouchers.rollback({ ...request, voucherId: other.id })).ok).toBe(false);
+    expect((await client.vouchers.rollback({ ...request, amount: 1000 })).ok).toBe(false);
+    expect((await client.vouchers.rollback({ ...request, currency: "EUR" })).ok).toBe(false);
+    const limited = await mintTestKey(db, ["vouchers:redeem", "vouchers:read", "vouchers:write"]);
+    try {
+      await expect(makeClient(limited.token).vouchers.rollback(request)).rejects.toThrow(/missing required scope/i);
+    } finally {
+      await deleteTestKey(db, limited.prefix);
+    }
+    expect((await client.vouchers.get({ params: { code } })).giftBalance).toBe(3500);
+    const results = await Promise.all(Array.from({ length: 5 }, () => client.vouchers.rollback(request)));
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(new Set(results.map((r) => r.redemptionId)).size).toBe(1);
+    expect(results.filter((r) => r.idempotent)).toHaveLength(4);
+    const restored = await client.vouchers.get({ params: { code } });
+    expect(restored.giftBalance).toBe(5000);
+    expect(restored.redemptionCount).toBe(0);
+    const ledger = await client.vouchers.transactions({ params: { code } });
+    const reversals = ledger.data.filter((r) => r.reason === "ROLLBACK");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0]).toMatchObject({ redemptionId: results[0]?.redemptionId, delta: 1500, balanceAfter: 5000 });
+    expect(ledger.data.reduce((sum, row) => sum + row.delta, 0)).toBe(5000);
+    // Retry after another payment: returns the original receipt, does not credit again.
+    await client.vouchers.redeem({ params: { code }, body: { order: { amount: 2000, currency: "USD" } } });
+    expect((await client.vouchers.rollback(request)).idempotent).toBe(true);
+    expect((await client.vouchers.get({ params: { code } })).giftBalance).toBe(3000);
+  });
+
 });

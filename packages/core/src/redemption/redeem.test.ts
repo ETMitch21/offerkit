@@ -326,6 +326,12 @@ describe.skipIf(!enabled)("redeem (live DB)", () => {
     if (!r.ok) return;
     const rb = await rollback(db, r.redemptionId);
     expect(rb.ok).toBe(true);
+    const replay = await rollback(db, r.redemptionId);
+    expect(replay.ok).toBe(true);
+    if (rb.ok && replay.ok) {
+      expect(replay.redemptionId).toBe(rb.redemptionId);
+      expect(replay.idempotent).toBe(true);
+    }
     const after = await db
       .select({ count: schema.voucher.redemptionCount })
       .from(schema.voucher)

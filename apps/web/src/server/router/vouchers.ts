@@ -5,7 +5,7 @@ import type { VoucherDiscount } from "@offerkit/db/schema";
 import { contract } from "@offerkit/contract/router";
 import { generateUniqueCodes, BULK_INLINE_THRESHOLD } from "@offerkit/core/codes";
 import { enqueueJob } from "@offerkit/core/jobs";
-import { qualify, redeem, stackRedeem, validate } from "@offerkit/core/redemption";
+import { qualify, redeem, rollback, stackRedeem, validate } from "@offerkit/core/redemption";
 import type { RequestContext } from "@/server/context";
 import { db } from "@/lib/db";
 import { requireSession } from "@/server/middleware/auth";
@@ -453,6 +453,16 @@ const redeemProc = os.vouchers.redeem
     };
   });
 
+const rollbackProc = os.vouchers.rollback
+  .use(requireSession)
+  .handler(async ({ input, context }) => {
+    if (context.user.role !== "admin") {
+      throw new ORPCError("FORBIDDEN", { message: "Admin role required" });
+    }
+    const { redemptionId, ...expected } = input;
+    return rollback(db(), redemptionId, expected);
+  });
+
 const transactions = os.vouchers.transactions
   .use(requireSession)
   .handler(async ({ input }) => {
@@ -522,6 +532,7 @@ export const vouchersRouter = {
   validate: validateProc,
   qualify: qualifyProc,
   redeem: redeemProc,
+  rollback: rollbackProc,
   stackRedeem: stackRedeemProc,
   transactions,
 };
